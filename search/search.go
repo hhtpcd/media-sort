@@ -10,25 +10,37 @@ import (
 
 const debugMode = false
 
-//search function interface
+// search function interface
 type search func(string, string, MediaType) ([]Result, error)
 
-//various searches based on media-type
+// various searches based on media-type
 var tvSearches = []search{searchTVMaze, searchMovieDB, searchDuckDuckGo}
 var movieSearches = []search{searchMovieDB, searchDuckDuckGo}
 
-//thread-safe global search cache
-//lock protects the cache/inflight maps
+// thread-safe global search cache
+// lock protects the cache/inflight maps
 var lock sync.Mutex
-var cache = map[string]Result{} //TODO(jpillora) global cache will grow forever, should convert to LRU cache
-var inflight = map[string]*sync.WaitGroup{}
+var cache = map[searchKey]Result{} //TODO(jpillora) global cache will grow forever, should convert to LRU cache
+var inflight = map[searchKey]*searchCall{}
 
-//Search for IMDB data (query is required, year and media type are optional)
+type searchKey struct {
+	query, year string
+	mediaType   MediaType
+	threshold   int
+}
+
+type searchCall struct {
+	done   chan struct{}
+	result Result
+	err    error
+}
+
+// Search for IMDB data (query is required, year and media type are optional)
 func Search(query, year, mediatype string) (Result, error) {
 	return SearchThreshold(query, year, mediatype, DefaultThreshold)
 }
 
-//SearchThreshold for IMDB data with a specific match threshoold
+// SearchThreshold for IMDB data with a specific match threshoold
 func SearchThreshold(query, year, mediatype string, threshold int) (Result, error) {
 	if year != "" && !onlyYear.MatchString(year) {
 		return Result{}, fmt.Errorf("Invalid year (%s)", year)
@@ -37,34 +49,36 @@ func SearchThreshold(query, year, mediatype string, threshold int) (Result, erro
 	if mediatype != "" && mt != Movie && mt != Series {
 		return Result{}, fmt.Errorf("Invalid media type (%s)", mediatype)
 	}
+	key := searchKey{query: query, year: year, mediaType: mt, threshold: threshold}
 	lock.Lock()
-	//cached searches are served instantly
-	r, exists := cache[query]
-	if exists {
+	if result, ok := cache[key]; ok {
 		lock.Unlock()
-		return r, nil
+		return result, nil
 	}
-	//duplicate searchs wait on the first
-	w, inf := inflight[query]
-	if inf {
+	if call, ok := inflight[key]; ok {
 		lock.Unlock()
-		w.Wait()
-		return cache[query], nil
+		<-call.done
+		return call.result, call.err
 	}
-	w = &sync.WaitGroup{}
-	w.Add(1)
-	inflight[query] = w
+	call := &searchCall{done: make(chan struct{})}
+	inflight[key] = call
 	lock.Unlock()
-	//queue up removal of inflight search since cached should be set
-	defer func() {
-		lock.Lock()
-		w.Done()
-		delete(inflight, query)
-		lock.Unlock()
-	}()
+
+	call.result, call.err = searchProviders(query, year, mt, threshold)
+	lock.Lock()
+	if call.err == nil {
+		cache[key] = call.result
+	}
+	delete(inflight, key)
+	close(call.done)
+	lock.Unlock()
+	return call.result, call.err
+}
+
+func searchProviders(query, year string, mt MediaType, threshold int) (Result, error) {
 	//show searches
 	msg := fmt.Sprintf("Searching %s", color.CyanString(query))
-	if m := string(mediatype); m != "" {
+	if m := string(mt); m != "" {
 		msg += " (" + color.CyanString(m) + ")"
 	}
 	if year != "" {
@@ -72,14 +86,14 @@ func SearchThreshold(query, year, mediatype string, threshold int) (Result, erro
 	}
 	log.Print(msg)
 	//search various search engines
-	var searcheEngines = movieSearches
-	if MediaType(mediatype) == Series {
-		searcheEngines = tvSearches
+	searchEngines := movieSearches
+	if mt == Series {
+		searchEngines = tvSearches
 	}
 	//search returns results
 	var results []Result
 	var err error
-	for _, s := range searcheEngines {
+	for _, s := range searchEngines {
 		results, err = s(query, year, mt)
 		if len(results) > 0 {
 			break
@@ -100,7 +114,7 @@ func SearchThreshold(query, year, mediatype string, threshold int) (Result, erro
 			continue
 		}
 		//if media type set, ensure match
-		if mediatype != "" && result.Type != mt {
+		if mt != "" && result.Type != mt {
 			otherTypes = append(otherTypes, result)
 		} else {
 			m.add(result)
@@ -112,11 +126,5 @@ func SearchThreshold(query, year, mediatype string, threshold int) (Result, erro
 			m.add(result)
 		}
 	}
-	if r, err = m.bestMatch(); err != nil {
-		return Result{}, err
-	}
-	lock.Lock()
-	cache[query] = r
-	lock.Unlock()
-	return r, nil
+	return m.bestMatch()
 }

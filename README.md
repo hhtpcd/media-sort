@@ -57,7 +57,7 @@ $ media-sort --help
 
   media-sort categorizes the provided files and directories (targets) by
   moving them into to a structured directory tree, sorting is currently
-  performed using TVMaze, MovieDB and Google.
+  performed using TVMaze, MovieDB and DuckDuckGo.
 
   Options:
   --tv-dir, -t              tv series base directory (defaults to current directory)
