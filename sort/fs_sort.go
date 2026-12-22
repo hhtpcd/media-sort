@@ -9,15 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/fatih/color"
+	"github.com/fsnotify/fsnotify"
 	mediasearch "github.com/jpillora/media-sort/search"
 	"github.com/jpillora/sizestr"
-	"github.com/fsnotify/fsnotify"
 )
 
-//Config is a sorter configuration
+// Config is a sorter configuration
 type Config struct {
 	Targets           []string `opts:"mode=arg,min=1"`
 	TVDir             string   `opts:"help=tv series base directory (defaults to current directory)"`
@@ -42,7 +43,7 @@ type Config struct {
 	Verbose           bool          `opts:"help=verbose logs"`
 }
 
-//fsSort is a media sorter
+// fsSort is a media sorter
 type fsSort struct {
 	Config
 	validExts map[string]bool
@@ -81,9 +82,9 @@ const (
 	symLink  linkType = "symLink"
 )
 
-//FileSystemSort performs a media sort
-//against the file system using the provided
-//configuration
+// FileSystemSort performs a media sort
+// against the file system using the provided
+// configuration
 func FileSystemSort(c Config) error {
 	if c.MovieDir == "" {
 		c.MovieDir = "."
@@ -206,6 +207,7 @@ func (fs *fsSort) watch() error {
 	}
 	for dir := range fs.dirs {
 		if err := watcher.Add(dir); err != nil {
+			watcher.Close()
 			return fmt.Errorf("Failed to watch directory: %s", err)
 		}
 		log.Printf("Watching %s for changes...", color.CyanString(dir))
@@ -215,7 +217,7 @@ func (fs *fsSort) watch() error {
 	case err := <-watcher.Errors:
 		fs.verbf("watch error detected: %s", err)
 	}
-	go watcher.Close()
+	watcher.Close()
 	log.Printf("Change detected, re-sorting in %s...", fs.WatchDelay)
 	time.Sleep(fs.WatchDelay)
 	return nil
@@ -367,16 +369,13 @@ func (fs *fsSort) action(src, dst string) error {
 
 func move(src, dst string) error {
 	err := os.Rename(src, dst)
-	// cross device move
-	if err != nil && strings.Contains(err.Error(), "cross-device") {
-		if err := copy(src, dst); err != nil {
-			return err
-		}
-		if err := os.Remove(src); err != nil {
-			return err
-		}
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
 	}
-	return nil
+	if err := copy(src, dst); err != nil {
+		return err
+	}
+	return os.Remove(src)
 }
 
 func copy(src, dst string) error {

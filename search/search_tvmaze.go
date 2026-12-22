@@ -13,7 +13,7 @@ func searchTVMaze(query, year string, mediatype MediaType) ([]Result, error) {
 	if debugMode {
 		log.Printf("Searching TVMaze for '%s'", query)
 	}
-	urlstr := "http://api.tvmaze.com/search/shows?" + v.Encode()
+	urlstr := "https://api.tvmaze.com/search/shows?" + v.Encode()
 	req, err := http.NewRequest("GET", urlstr, nil)
 	if err != nil {
 		return nil, err
